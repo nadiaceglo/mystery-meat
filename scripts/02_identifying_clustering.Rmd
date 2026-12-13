@@ -1,0 +1,255 @@
+---
+title: "Identify sequence groups"
+output: html_document
+date: "2026-11-12"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## R markdown
+
+# Load Packages
+```{r}
+install.packages("ape")
+
+if (!requireNamespace("BiocManager", quietly = TRUE)) {
+  install.packages("BiocManager")
+}
+
+BiocManager::install("Biostrings")
+BiocManager::install("DECIPHER")
+
+install.packages("remotes")
+
+remotes::install_github("evo-palaeo/treesurgeon")
+remotes::install_github("evo-palaeo/TeachingMaterials")
+
+library(ape)
+library(Biostrings)
+library(DECIPHER)
+```
+
+# Read FASTA file
+```{r}
+sequences <- readDNAStringSet(
+  "../data/all_sequences.fasta"
+)
+```
+
+# Calculate pairwise distances
+```{r}
+# Check number of sequences
+length(sequences)
+
+# Align DNA sequences
+aligned_sequences <- AlignSeqs(sequences)
+
+# Convert aligned sequences into a character matrix
+sequence_matrix <- as.matrix(aligned_sequences)
+
+# Convert to DNAbin format
+dna_sequences <- as.DNAbin(sequence_matrix)
+
+# Calculate pairwise distances
+distances <- dist.dna(dna_sequences, model = "N")
+
+distance_matrix <- as.matrix(distances)
+```
+
+# Perform PCoA
+```{r}
+if (!require(ggplot2)) {
+  install.packages("ggplot2")
+}
+
+library(ggplot2)
+
+# Perform PCoA
+pcoa_result <- cmdscale(
+  distances,
+  k = 10, # calculates 10 coordinate axes to investigate different dimensions of genetic variation
+  eig = TRUE # eigenvalues indicate how much variation is represented by each coordinate axis -> plot labels
+)
+
+# Extract PCoA coordinates
+pcoa_df <- as.data.frame(pcoa_result$points)
+
+# Name the first ten coordinate axes
+colnames(pcoa_df) <- paste0("PCoA", seq_len(ncol(pcoa_df))) # generates 10 column names - up to PCoA10
+
+# Add sequence names
+pcoa_df$Sequence <- rownames(pcoa_df)
+
+# Extract food outlet from sequence names
+pcoa_df$Outlet <- sub("\\|.*", "", pcoa_df$Sequence)
+
+# Calculate percentages from positive eigenvalues
+eig <- pcoa_result$eig
+variance <- 100 * eig / sum(eig[eig > 0])
+
+# Plot PCoA1 against PCoA2
+p1 <- ggplot(pcoa_df, aes(x = PCoA1, y = PCoA2, colour = Outlet)) +
+  geom_point(size = 3, alpha = 0.6) +
+  labs(
+    x = paste0("PCoA1 (", round(variance[1], 1), "%)"),
+    y = paste0("PCoA2 (", round(variance[2], 1), "%)"),
+    title = "PCoA: Axes 1 and 2",
+    colour = "Food Outlet"
+  ) +
+  theme_classic()
+
+# Visualise
+p1
+```
+
+# K-means clustering
+```{r}
+# Extract all 10 PCoA axes for clustering
+pcoa_coords <- pcoa_df[, paste0("PCoA", 1:10)]
+
+# Perform k-means clustering
+
+km <- kmeans(
+  pcoa_coords,
+  centers = 3, # divides sequences into 3 groups - is this the best number? silhouette analysis
+  nstart = 25 # runs clustering process 25 times with diff starting points and selects best result - helps reduce chance of getting a poor clustering result due to an unlucky starting configuration
+)
+
+# Store the cluster assignments
+pcoa_df$Cluster <- factor(km$cluster)
+```
+
+# Choosing no. of clusters
+```{r}
+if (!require(cluster)) {
+  install.packages("cluster")
+}
+library(cluster)
+
+# Calculate Euclidean distances in the PCoA space
+pcoa_dist <- dist(pcoa_coords)
+
+# Test different numbers of clusters
+k_values <- 2:10 
+mean_silhouette <- numeric(length(k_values)) # creates space to store 9 silhouette scores
+
+for (i in seq_along(k_values)) {
+
+  km_test <- kmeans(
+    pcoa_coords,
+    centers = k_values[i],
+    nstart = 25
+  )
+
+  sil <- silhouette(km_test$cluster, pcoa_dist) # calculates how well each seq fits into its assigned cluster
+
+  mean_silhouette[i] <- mean(sil[, "sil_width"]) # calculates average silhouette scores across all sequences and stores average score for that particular number of clusters
+}
+
+# Plot the results
+plot(
+  k_values,
+  mean_silhouette,
+  type = "b",
+  pch = 19,
+  xlab = "Number of clusters (k)",
+  ylab = "Mean silhouette width",
+  main = "Choosing the Number of Clusters"
+)
+
+# Select the number of clusters with the highest mean silhouette width
+optimal_k <- k_values[which.max(mean_silhouette)]
+
+# Rerun k-means using the optimal number of clusters
+km_optimal <- kmeans(
+  pcoa_coords,
+  centers = optimal_k,
+  nstart = 25
+)
+
+# Store cluster assignments
+pcoa_df$Clusters <- factor(km_optimal$cluster)
+```
+
+# Plot clusters
+```{r}
+#Points coloured by k-means cluster
+ggplot(pcoa_df, aes(x = PCoA1, y = PCoA2, colour = Clusters)) +
+  geom_point(size = 3, alpha = 0.6) +
+  labs(
+    x = paste0("PCoA1 (", round(variance[1], 1), "%)"),
+    y = paste0("PCoA2 (", round(variance[2], 1), "%)"),
+    title = "K-means Clustering of Mystery Meat Sequences",
+    colour = "Cluster"
+  ) +
+  theme_classic()
+```
+# Select representative sequences using medoid-based methods
+```{r}
+# distance_matrix: pairwise genetic distance matrix (100 x 100)
+# pcoa_df$Clusters: K-means cluster assignments
+# sequences: DNA sequences
+
+D <- as.matrix(distance_matrix)
+labels <- pcoa_df$Clusters
+
+results <- list()
+
+for (cluster in unique(labels)) {
+
+  # Identify sequences in this cluster
+  indices <- which(labels == cluster)
+
+  # Extract within-cluster distance matrix
+  cluster_distances <- D[indices, indices, drop = FALSE]
+
+  # Calculate mean genetic distance to other sequences
+  if (length(indices) == 1) {
+    mean_distances <- 0
+  } else {
+    mean_distances <- rowSums(cluster_distances) /
+                      (length(indices) - 1)
+  }
+
+  # Select sequence with lowest average distance
+  best_position <- which.min(mean_distances)
+  representative_index <- indices[best_position]
+
+  results[[length(results) + 1]] <- data.frame(
+    Cluster = cluster,
+    Representative_ID = representative_index,
+    Sequence = sequences[representative_index],
+    Mean_Genetic_Distance = mean_distances[best_position],
+    Cluster_Size = length(indices)
+  )
+}
+
+# Combine results
+representative_df <- do.call(rbind, results)
+
+# Create FASTA headers
+fasta_headers <- paste0(
+  ">Cluster_", representative_df$Cluster,
+  "_", representative_df$Representative_ID
+)
+
+# Extract DNA sequences
+fasta_sequences <- as.character(
+  representative_df$Sequence
+)
+
+# Combine headers and sequences
+fasta_output <- as.vector(
+  rbind(fasta_headers, fasta_sequences)
+)
+
+# Export to FASTA file
+writeLines(
+  fasta_output,
+  "../results/representatives/sequence_representatives.fasta"
+)
+```
+
+
