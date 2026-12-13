@@ -1,0 +1,62 @@
+##########
+GLOBAL START: Sun Dec 13 01:58:24 PM CET 2026
+##########
+
+
+##########
+Alignment START: Sun Dec 13 01:58:24 PM CET 2026
+##########
+
+
+mafft --op 1.53 --ep 0.123 query.fasta > alignment.aln
+
+
+##########
+Alignment END: Sun Dec 13 01:58:25 PM CET 2026
+##########
+
+
+##########
+Curation START: Sun Dec 13 01:58:25 PM CET 2026
+##########
+
+
+clipkit --mode smart-gap alignment.aln --output alignment_clean.aln > clipkit.log
+
+
+##########
+Curation END: Sun Dec 13 01:58:27 PM CET 2026
+##########
+
+
+##########
+Phylogeny START: Sun Dec 13 01:58:28 PM CET 2026
+##########
+
+
+iqtree --seqtype AA -m TEST -B 1000 --perturb 0.5 --nstep 100 -s alignment_clean.aln 2> iqtree.log  && ln -s alignment_clean.aln.treefile tree_unrooted.nwk
+
+
+##########
+Phylogeny END: Sun Dec 13 02:16:22 PM CET 2026
+##########
+
+
+##########
+Midpoint_Rooting START: Sun Dec 13 02:16:22 PM CET 2026
+##########
+
+
+phylotree_tool.py -tool midpoint -i tree_unrooted.nwk -o tree.nwk -if newick -of newick
+
+
+##########
+Midpoint_Rooting END: Sun Dec 13 02:16:24 PM CET 2026
+##########
+
+
+##########
+GLOBAL END: Sun Dec 13 02:16:24 PM CET 2026
+##########
+
+
